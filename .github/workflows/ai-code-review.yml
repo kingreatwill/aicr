@@ -1,0 +1,206 @@
+name: AI Code Review
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+  push:
+    branches:
+      - "**"
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: ai-code-review-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  review-pr:
+    if: ${{ github.event_name == 'pull_request_target' && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout base branch (trusted code only)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 1
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install reviewer (go install)
+        env:
+          AICR_GO_INSTALL_TARGET: ${{ vars.AICR_GO_INSTALL_TARGET }}
+        run: |
+          set -euo pipefail
+          if [ -n "${AICR_GO_INSTALL_TARGET:-}" ]; then
+            go install "${AICR_GO_INSTALL_TARGET}"
+          else
+            go install github.com/kingreatwill/aicr/cmd/aicr@latest
+          fi
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Run AI review and send notifications
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+          AICR_COMMENT_PR_HIGH_CRITICAL_ONLY: ${{ vars.AICR_COMMENT_PR_HIGH_CRITICAL_ONLY }}
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
+          DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OPENAI_API_KEY:-}" ]; then
+            echo "Missing required secret: OPENAI_API_KEY"
+            exit 1
+          fi
+
+          pr_number="${{ github.event.pull_request.number }}"
+          output_file="review_pr_${pr_number}.md"
+
+          args=(
+            review
+            --repo "${{ github.repository }}"
+            --pr "${pr_number}"
+            --output "${output_file}"
+            --comment-pr
+          )
+
+          if [ -n "${OPENAI_BASE_URL:-}" ]; then
+            args+=(--openai-base-url "${OPENAI_BASE_URL}")
+          fi
+          if [ -n "${OPENAI_MODEL:-}" ]; then
+            args+=(--model "${OPENAI_MODEL}")
+          fi
+          if [ -n "${WECOM_WEBHOOK:-}" ]; then
+            args+=(--wecom-webhook "${WECOM_WEBHOOK}")
+          fi
+          if [ -n "${DINGTALK_WEBHOOK:-}" ]; then
+            args+=(--dingtalk-webhook "${DINGTALK_WEBHOOK}")
+          fi
+          if [ -n "${DINGTALK_SECRET:-}" ]; then
+            args+=(--dingtalk-secret "${DINGTALK_SECRET}")
+          fi
+
+          aicr "${args[@]}"
+
+      - name: Upload review report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-code-review-pr-${{ github.event.pull_request.number }}
+          path: review_pr_${{ github.event.pull_request.number }}.md
+          if-no-files-found: ignore
+
+  review-push:
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 2
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install reviewer (go install)
+        env:
+          AICR_GO_INSTALL_TARGET: ${{ vars.AICR_GO_INSTALL_TARGET }}
+        run: |
+          set -euo pipefail
+          if [ -n "${AICR_GO_INSTALL_TARGET:-}" ]; then
+            go install "${AICR_GO_INSTALL_TARGET}"
+          else
+            go install github.com/kingreatwill/aicr/cmd/aicr@latest
+          fi
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Run AI push review and send notifications
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
+          DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OPENAI_API_KEY:-}" ]; then
+            echo "Missing required secret: OPENAI_API_KEY"
+            exit 1
+          fi
+
+          before_sha="${{ github.event.before }}"
+          after_sha="${{ github.sha }}"
+          ref_name="${{ github.ref_name }}"
+          actor="${{ github.actor }}"
+
+          # For new branches GitHub may provide all-zero before SHA.
+          if [ "${before_sha}" = "0000000000000000000000000000000000000000" ]; then
+            if parent_sha="$(git rev-parse "${after_sha}^" 2>/dev/null)"; then
+              before_sha="${parent_sha}"
+            else
+              before_sha="${after_sha}"
+            fi
+          fi
+
+          output_file="review_push_${after_sha:0:7}.md"
+          compare_url="https://github.com/${{ github.repository }}/compare/${before_sha}...${after_sha}"
+          title="Push review: ${ref_name} (${after_sha:0:7})"
+
+          args=(
+            review-push
+            --repo "${{ github.repository }}"
+            --base-sha "${before_sha}"
+            --head-sha "${after_sha}"
+            --ref-name "${ref_name}"
+            --author "${actor}"
+            --title "${title}"
+            --url "${compare_url}"
+            --output "${output_file}"
+          )
+
+          if [ -n "${OPENAI_BASE_URL:-}" ]; then
+            args+=(--openai-base-url "${OPENAI_BASE_URL}")
+          fi
+          if [ -n "${OPENAI_MODEL:-}" ]; then
+            args+=(--model "${OPENAI_MODEL}")
+          fi
+          if [ -n "${WECOM_WEBHOOK:-}" ]; then
+            args+=(--wecom-webhook "${WECOM_WEBHOOK}")
+          fi
+          if [ -n "${DINGTALK_WEBHOOK:-}" ]; then
+            args+=(--dingtalk-webhook "${DINGTALK_WEBHOOK}")
+          fi
+          if [ -n "${DINGTALK_SECRET:-}" ]; then
+            args+=(--dingtalk-secret "${DINGTALK_SECRET}")
+          fi
+
+          aicr "${args[@]}"
+
+      - name: Upload push review report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-code-review-push-${{ github.run_id }}-${{ github.run_attempt }}
+          path: review_push_*.md
+          if-no-files-found: ignore
