@@ -1,0 +1,19 @@
+.DS_Store
+
+# Go
+backend/bin/
+backend/tmp/
+backend/.env
+
+# Node / uni-app
+**/node_modules/
+**/dist/
+**/.env.local
+**/.cache/
+**/unpackage/
+backend/assets/h5/*
+!backend/assets/h5/.gitkeep
+
+# IDE
+.vscode/
+.idea/
