@@ -15,6 +15,10 @@ https://github.com/9suijiuwanglian/codeup-ai-reviewer
 
 可以直接发表评论
 
+API地址
+
+https://help.aliyun.com/zh/yunxiao/developer-reference/createchangerequestcomment?spm=a2c4g.11186623.help-menu-150040.d_5_1_4_7_15.7fc3663buva5wa&scm=20140722.H_2872990._.OR_help-T_cn~zh-V_1
+
 ## 1. 快速开始
 
 ```bash
