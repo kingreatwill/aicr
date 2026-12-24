@@ -10,6 +10,11 @@
 详细接入说明（已有仓库如何添加）：
 - `docs/ADD_AI_CODE_REVIEW_TO_EXISTING_REPO.md`
 
+## codeup ai reviewer
+https://github.com/9suijiuwanglian/codeup-ai-reviewer
+
+可以直接发表评论
+
 ## 1. 快速开始
 
 ```bash
